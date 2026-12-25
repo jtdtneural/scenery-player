@@ -84,7 +84,9 @@ const DEFAULTS = {
   ],
 };
 
-if (FIRE) DEFAULTS.slots.forEach(s => { s.skip = 0; });
+// 焚き火版は冬専用のリストも持てる。夜の動画は火がつくまで約4分かかるので長めに飛ばす
+if (FIRE) DEFAULTS.slots.forEach((s, i) => { s.skip = [60, 60, 240][i]; s.winter = ''; });
+const isWinter = date => [11, 0, 1].includes(date.getMonth());   // 12〜2月
 
 let config = DEFAULTS;
 try {
@@ -92,14 +94,17 @@ try {
   if (saved) config = { ...DEFAULTS, ...saved, slots: DEFAULTS.slots.map((d, i) => ({ ...d, ...saved.slots[i] })) };
 } catch {}
 
-// 専用リンク（#day=リストID&evening=リストID&night=リストID）で開くと、そのリストを設定に取り込む
+// 専用リンク（#day=リストID&evening=リストID&night=リストID）で開くと、そのリストを設定に取り込む。
+// 焚き火版の冬専用リストは dayWinter / eveningWinter / nightWinter
 const link = new URLSearchParams(location.hash.slice(1));
 let imported = false;
 config = { ...config, slots: config.slots.map((s, i) => {
-  const id = link.get(['day', 'evening', 'night'][i]);
-  if (!id || !/^[\w-]{12,}$/.test(id)) return s;
-  imported = true;
-  return { ...s, url: 'https://www.youtube.com/playlist?list=' + id };
+  const key = ['day', 'evening', 'night'][i], got = {};
+  for (const [field, id] of [['url', link.get(key)], ['winter', FIRE && link.get(key + 'Winter')]]) {
+    if (id && /^[\w-]{12,}$/.test(id)) got[field] = 'https://www.youtube.com/playlist?list=' + id;
+  }
+  if (Object.keys(got).length) imported = true;
+  return { ...s, ...got };
 }) };
 if (imported) {
   try { localStorage.setItem(KEY, JSON.stringify(config)); } catch {}
@@ -162,9 +167,10 @@ config.slots.forEach((s, i) => {
     <input type="time" id="from${i}" aria-label="${s.name}の開始時刻">
     <output id="today${i}"></output>
     <input type="text" id="url${i}" inputmode="url" autocomplete="off" placeholder="${s.name}の再生リストのURL" aria-label="${s.name}の再生リスト">
+    ${FIRE ? `<input type="text" id="winter${i}" inputmode="url" autocomplete="off" placeholder="${s.name}の冬専用リストのURL（12〜2月。なければ空のまま）" aria-label="${s.name}の冬専用リスト">` : ''}
     <label class="skip">最初の <input type="number" id="skip${i}" min="0" max="3600" inputmode="numeric"> 秒を飛ばす</label>`;
   $('slots').append(row);
-  for (const k of ['base', 'offset', 'from', 'url', 'skip']) $(k + i).value = s[k];
+  for (const k of ['base', 'offset', 'from', 'url', 'skip', ...(FIRE ? ['winter'] : [])]) $(k + i).value = s[k];
 });
 $('shuffle').checked = config.shuffle;
 $('mute').checked = config.mute;
@@ -174,6 +180,7 @@ function formSlots() {
     name: d.name, base: $('base' + i).value, offset: +$('offset' + i).value,
     from: $('from' + i).value || d.from, url: $('url' + i).value.trim(),
     skip: Math.max(0, Math.floor(+$('skip' + i).value) || 0),
+    ...(FIRE && { winter: $('winter' + i).value.trim() }),
   }));
 }
 
@@ -196,18 +203,21 @@ function listId(text) {
 function readForm() {
   const slots = formSlots(), city = $('city').value;
   for (const s of slots) {
-    if (s.url && !listId(s.url)) throw Error(`「${s.name}」のURLに再生リストが見つかりません。「list=」を含むURLを入れてください。`);
+    if ([s.url, s.winter].some(u => u && !listId(u))) throw Error(`「${s.name}」のURLに再生リストが見つかりません。「list=」を含むURLを入れてください。`);
   }
   if (!slots.some(s => s.url)) throw Error('再生リストを1つ以上入れてください。');
   if (new Set(slots.map(s => startOf(s, city, now()))).size < slots.length) throw Error('始まる時刻が重なっています。');
   return { slots, city, shuffle: $('shuffle').checked, mute: $('mute').checked };
 }
 
-// 今の時刻に当たる時間帯。リストが空の時間帯は、直前の時間帯が続く
+// 今の時刻に当たる時間帯。リストが空の時間帯は、直前の時間帯が続く。冬は冬専用のリストがあればそちらを使う
+let views = {};
 function slotNow() {
   const date = now();
-  const filled = config.slots.filter(s => s.url).map(s => ({ s, at: startOf(s, config.city, date) })).sort((a, b) => a.at - b.at);
-  return (filled.filter(x => x.at <= minutes(date)).pop() || filled[filled.length - 1]).s;
+  const urlOf = s => (isWinter(date) && s.winter) || s.url;
+  const filled = config.slots.filter(urlOf).map(s => ({ s, at: startOf(s, config.city, date) })).sort((a, b) => a.at - b.at);
+  const { s } = filled.filter(x => x.at <= minutes(date)).pop() || filled[filled.length - 1];
+  return views[s.name + urlOf(s)] ??= { ...s, url: urlOf(s) };   // 同じ時間帯・同じリストなら同じものを返す
 }
 
 // ---- 再生 ----
@@ -481,6 +491,7 @@ $('setup').addEventListener('submit', e => {
   $('setup').hidden = true;
   $('stage').hidden = false;
   playing = true;
+  views = {};
   showBar();
   goFull();
   keepAwake();
