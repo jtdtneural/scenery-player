@@ -13,10 +13,16 @@
   #setup { max-width: 640px; margin: 0 auto; padding: 32px 20px; }
   h1 { font-size: 24px; margin: 0 0 4px; }
   p { margin: 0 0 24px; color: #a4afb8; }
-  .slot { display: grid; grid-template-columns: 2.5em 8em 1fr; gap: 12px; align-items: center; margin-bottom: 16px; }
+  .slot { display: grid; grid-template-columns: 3em 7em 9em 1fr; gap: 8px 12px; align-items: center; margin-bottom: 24px; }
   .slot b { font-size: 18px; }
-  input[type=time], input[type=text] { width: 100%; height: 48px; padding: 0 12px; font: inherit; color: inherit;
+  .slot output { color: #a4afb8; font-variant-numeric: tabular-nums; }
+  .slot input[type=text] { grid-column: 1 / -1; }
+  .skip { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; color: #a4afb8; }
+  .slot .skip input { width: 5.5em; color: #e8ecef; }
+  input[type=time], input[type=text], input[type=number], select { width: 100%; height: 48px; padding: 0 12px; font: inherit; color: inherit;
     background: #1b2229; border: 1px solid #3a4650; border-radius: 8px; color-scheme: dark; }
+  .place { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .place select { width: 9em; }
   .opt { display: flex; align-items: center; gap: 10px; min-height: 44px; }
   .opt input { width: 20px; height: 20px; }
   button { font: inherit; cursor: pointer; border: 0; border-radius: 8px; }
@@ -24,19 +30,21 @@
   #msg { min-height: 1.6em; margin: 12px 0 0; color: #ffb4a2; }
   :focus-visible { outline: 3px solid #8fd0b0; outline-offset: 2px; }
   #stage { position: fixed; inset: 0; background: #000; }
-  #stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
-  #cover { position: absolute; inset: 0; background: #000; opacity: 1; transition: opacity 1.5s; pointer-events: none; }
-  #cover.clear { opacity: 0; }
+  #screen { position: absolute; inset: 0; isolation: isolate; }
+  .layer { position: absolute; inset: 0; background: #000; opacity: 0; transition: opacity 2.5s linear; }
+  .layer.show { opacity: 1; }
+  .layer iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
   #bar { position: absolute; top: 12px; left: 12px; display: flex; gap: 8px; }
   #bar button { height: 44px; padding: 0 16px; background: #101418cc; color: #fff; }
-  @media (max-width: 520px) { .slot { grid-template-columns: 2.5em 1fr; } .slot input[type=text] { grid-column: 1 / -1; } }
+  @media (max-width: 520px) { .slot { grid-template-columns: 3em 1fr 1fr; } .slot output { grid-column: 2 / -1; } }
 </style>
 </head>
 <body>
 <form id="setup" novalidate>
   <h1>風景プレイヤー</h1>
-  <p>時間帯ごとに、始まる時刻と再生リストのURLを入れてください。リストは「公開」か「限定公開」にします。</p>
+  <p>時間帯ごとに、始まるタイミングと再生リストのURLを入れてください。日の出・日没の時刻は、季節に合わせて毎日自動で変わります。リストは「公開」か「限定公開」にします。</p>
   <div id="slots"></div>
+  <label class="place">日の出・日没の場所 <select id="city"></select></label>
   <label class="opt"><input type="checkbox" id="shuffle"> シャッフル再生</label>
   <label class="opt"><input type="checkbox" id="mute"> 音を消す</label>
   <button id="start" type="submit">全画面で再生</button>
@@ -45,7 +53,6 @@
 
 <div id="stage" hidden>
   <div id="screen"></div>
-  <div id="cover"></div>
   <div id="bar">
     <button type="button" id="toFull">全画面</button>
     <button type="button" id="toSetup">設定</button>
@@ -55,36 +62,121 @@
 <script>
 const $ = id => document.getElementById(id);
 const KEY = 'scenery-player';
+// 日の出・日没の計算に使う場所（緯度・経度）
+const CITIES = {
+  札幌: [43.06, 141.35], 仙台: [38.27, 140.87], 東京: [35.68, 139.77], 名古屋: [35.18, 136.91],
+  大阪: [34.69, 135.50], 広島: [34.39, 132.46], 福岡: [33.59, 130.40], 那覇: [26.21, 127.68],
+};
+// base: rise = 日の出 / set = 日没 / clock = 決まった時刻。offset は日の出・日没から何分ずらすか、skip は動画の最初の何秒を飛ばすか
 const DEFAULTS = {
-  shuffle: true, mute: false,
+  city: '東京', shuffle: true, mute: false,
   slots: [
-    { name: '昼', from: '06:00', url: '' },
-    { name: '夕方', from: '16:00', url: '' },
-    { name: '夜', from: '18:30', url: '' },
+    { name: '昼', base: 'rise', offset: 0, from: '06:00', skip: 25, url: '' },
+    { name: '夕方', base: 'set', offset: 0, from: '16:00', skip: 48, url: '' },
+    { name: '夜', base: 'set', offset: 80, from: '18:30', skip: 39, url: '' },
   ],
 };
 
 let config = DEFAULTS;
-try { config = JSON.parse(localStorage.getItem(KEY)) || DEFAULTS; } catch {}
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY));
+  if (saved) config = { ...DEFAULTS, ...saved, slots: DEFAULTS.slots.map((d, i) => ({ ...d, ...saved.slots[i] })) };
+} catch {}
 
-let player = null, playing = false;
-let current = null;      // いま流している時間帯
-let fresh = false;       // リストの1本目がまだ始まっていないか
-let errors = 0, revealTimer = 0, wakeLock = null;
+// 専用リンク（#day=リストID&evening=リストID&night=リストID）で開くと、そのリストを設定に取り込む
+const link = new URLSearchParams(location.hash.slice(1));
+let imported = false;
+config = { ...config, slots: config.slots.map((s, i) => {
+  const id = link.get(['day', 'evening', 'night'][i]);
+  if (!id || !/^[\w-]{12,}$/.test(id)) return s;
+  imported = true;
+  return { ...s, url: 'https://www.youtube.com/playlist?list=' + id };
+}) };
+if (imported) {
+  try { localStorage.setItem(KEY, JSON.stringify(config)); } catch {}
+  history.replaceState(null, '', location.pathname + location.search);
+}
+
+// ---- 日の出・日没 ----
+function now() { return new Date(); }
+
+function sunTimes(date, [lat, lng]) {
+  const { sin, cos, asin, acos, round, PI } = Math, rad = PI / 180, day = 864e5;
+  const noon = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12);
+  const lw = -lng * rad, phi = lat * rad;
+  const n = round(noon / day - 10957.5 - 0.0009 - lw / (2 * PI));      // 2000年1月1日正午からの日数
+  const ds = 0.0009 + lw / (2 * PI) + n;
+  const M = rad * (357.5291 + 0.98560028 * ds);
+  const L = M + rad * (1.9148 * sin(M) + 0.02 * sin(2 * M) + 0.0003 * sin(3 * M) + 102.9372) + PI;
+  const dec = asin(sin(rad * 23.4397) * sin(L));
+  const w = acos((sin(-0.833 * rad) - sin(phi) * sin(dec)) / (cos(phi) * cos(dec)));
+  const transit = ds + 0.0053 * sin(M) - 0.0069 * sin(2 * L);
+  const at = d => new Date((d + 10957.5) * day);
+  return { rise: at(transit - w / (2 * PI)), set: at(transit + w / (2 * PI)) };
+}
+
+const minutes = d => d.getHours() * 60 + d.getMinutes();
+const hhmm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+
+// その日に時間帯が始まる時刻（0時からの分）
+function startOf(slot, city, date) {
+  if (slot.base === 'clock') { const [h, m] = slot.from.split(':'); return h * 60 + +m; }
+  return (minutes(sunTimes(date, CITIES[city])[slot.base]) + slot.offset + 1440) % 1440;
+}
+
+const LEAD = 16;      // 終わりの何秒前から次の動画を裏で用意するか
+const SETTLE = 5;     // 再生直後に出るYouTubeの題名表示が消えるまで待つ秒数
+const FADE = 2.5;     // 重ねて入れ替える秒数（CSSの .layer と合わせる）
+const OUTRO = 21;     // 最後の約20秒に出る「おすすめ動画」の枠を避けて、早めに切り替える秒数
+const PATIENCE = 25;  // 再生が始まるのを待つ上限の秒数
+
+let playing = false, wakeLock = null;
+let target = null;                  // いま流すべき時間帯
+let decks = [];                     // 交互に使う2つのプレーヤー
+let active = null, standby = null;  // 見えている方と、裏で次を用意している方
+let probe = null;                   // リストの中身を調べるための一時的なプレーヤー
+let fading = false, errors = 0;
 
 // ---- 設定画面 ----
+const option = (value, text) => `<option value="${value}">${text}</option>`;
+const offsets = Array.from({ length: 31 }, (_, i) => (i - 12) * 10)
+  .map(m => option(m, m === 0 ? 'ちょうど' : `${Math.abs(m)}分${m < 0 ? '前' : '後'}`)).join('');
+
+$('city').innerHTML = Object.keys(CITIES).map(c => option(c, c)).join('');
+$('city').value = config.city;
 config.slots.forEach((s, i) => {
   const row = document.createElement('div');
   row.className = 'slot';
-  row.innerHTML = `<b>${DEFAULTS.slots[i].name}</b>
-    <input type="time" id="from${i}" aria-label="${DEFAULTS.slots[i].name}の開始時刻">
-    <input type="text" id="url${i}" inputmode="url" autocomplete="off" placeholder="再生リストのURL" aria-label="${DEFAULTS.slots[i].name}の再生リスト">`;
+  row.innerHTML = `<b>${s.name}</b>
+    <select id="base${i}" aria-label="${s.name}の基準">${option('rise', '日の出')}${option('set', '日没')}${option('clock', '時刻指定')}</select>
+    <select id="offset${i}" aria-label="${s.name}を何分ずらすか">${offsets}</select>
+    <input type="time" id="from${i}" aria-label="${s.name}の開始時刻">
+    <output id="today${i}"></output>
+    <input type="text" id="url${i}" inputmode="url" autocomplete="off" placeholder="${s.name}の再生リストのURL" aria-label="${s.name}の再生リスト">
+    <label class="skip">最初の <input type="number" id="skip${i}" min="0" max="3600" inputmode="numeric"> 秒を飛ばす</label>`;
   $('slots').append(row);
-  $('from' + i).value = s.from;
-  $('url' + i).value = s.url;
+  for (const k of ['base', 'offset', 'from', 'url', 'skip']) $(k + i).value = s[k];
 });
 $('shuffle').checked = config.shuffle;
 $('mute').checked = config.mute;
+
+function formSlots() {
+  return DEFAULTS.slots.map((d, i) => ({
+    name: d.name, base: $('base' + i).value, offset: +$('offset' + i).value,
+    from: $('from' + i).value || d.from, url: $('url' + i).value.trim(),
+    skip: Math.max(0, Math.floor(+$('skip' + i).value) || 0),
+  }));
+}
+
+function showTimes() {
+  formSlots().forEach((s, i) => {
+    $('offset' + i).hidden = s.base === 'clock';
+    $('from' + i).hidden = s.base !== 'clock';
+    $('today' + i).textContent = `今日は ${hhmm(startOf(s, $('city').value, now()))} から`;
+  });
+}
+$('setup').addEventListener('input', showTimes);
+showTimes();
 
 function listId(text) {
   const m = text.match(/[?&]list=([\w-]+)/);
@@ -93,101 +185,224 @@ function listId(text) {
 }
 
 function readForm() {
-  const slots = DEFAULTS.slots.map((d, i) => ({
-    name: d.name, from: $('from' + i).value || d.from, url: $('url' + i).value.trim(),
-  }));
+  const slots = formSlots(), city = $('city').value;
   for (const s of slots) {
     if (s.url && !listId(s.url)) throw Error(`「${s.name}」のURLに再生リストが見つかりません。「list=」を含むURLを入れてください。`);
   }
   if (!slots.some(s => s.url)) throw Error('再生リストを1つ以上入れてください。');
-  if (new Set(slots.map(s => s.from)).size < slots.length) throw Error('開始時刻が重なっています。');
-  return { slots, shuffle: $('shuffle').checked, mute: $('mute').checked };
+  if (new Set(slots.map(s => startOf(s, city, now()))).size < slots.length) throw Error('始まる時刻が重なっています。');
+  return { slots, city, shuffle: $('shuffle').checked, mute: $('mute').checked };
 }
 
 // 今の時刻に当たる時間帯。リストが空の時間帯は、直前の時間帯が続く
 function slotNow() {
-  const d = new Date();
-  const now = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-  const filled = config.slots.filter(s => s.url).sort((a, b) => a.from.localeCompare(b.from));
-  return filled.filter(s => s.from <= now).pop() || filled[filled.length - 1];
+  const date = now();
+  const filled = config.slots.filter(s => s.url).map(s => ({ s, at: startOf(s, config.city, date) })).sort((a, b) => a.at - b.at);
+  return (filled.filter(x => x.at <= minutes(date)).pop() || filled[filled.length - 1]).s;
 }
 
 // ---- 再生 ----
-function loadSlot(slot) {
-  current = slot;
-  $('cover').classList.remove('clear');
-  clearTimeout(revealTimer);
-  setTimeout(() => { if (playing && current === slot) createPlayer(slot); }, player ? 1500 : 0);
+// 2つのプレーヤーを交互に使い、次の動画を裏で先に流しておいて、前の映像に重ねて入れ替える。
+// - 音を出したプレーヤーを消すと、もう片方の再生が止まるので、消さずに使い回す
+// - 同じプレーヤーでリストを読み直すと1つ前のリストが流れるので、リストの中身は別に調べて動画単位で読み込む
+const clock = () => performance.now() / 1000;
+const BASE_VARS = { controls: 0, playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3, disablekb: 1 };
+
+function newLayer() {
+  const el = document.createElement('div');
+  el.className = 'layer';
+  el.append(document.createElement('div'));
+  $('screen').append(el);
+  return el;
 }
 
-// loadPlaylist() でリストを差し替えると、1つ前に指定したリストが流れることがある。
-// そのため、時間帯が変わるたびにプレーヤーごと作り直す
-function createPlayer(slot) {
-  removePlayer();
-  fresh = true;
-  errors = 0;
-  $('screen').append(document.createElement('div'));
-  player = new YT.Player($('screen').firstChild, {
+function createDeck() {
+  const el = newLayer();
+  const deck = { el, ready: false, slot: null, queue: null, vid: null, born: 0, readyAt: 0, ended: false, seen: 0, seenAt: 0 };
+  deck.player = new YT.Player(el.firstChild, {
     width: '100%', height: '100%',
-    playerVars: {
-      listType: 'playlist', list: listId(slot.url),
-      autoplay: 1, mute: config.mute ? 1 : 0, playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3,
-    },
+    playerVars: { ...BASE_VARS, autoplay: 1, mute: 1 },
     events: {
-      onReady: e => { if (!config.mute) e.target.unMute(); e.target.playVideo(); },
-      onStateChange: onState,
-      onError,
+      onReady: () => { deck.ready = true; },
+      onStateChange: e => onState(deck, e.data),
+      onError: () => onError(deck),
     },
   });
-  revealTimer = setTimeout(reveal, 12000);   // 再生が始まらなくても、YouTube側の表示は見せる
+  return deck;
 }
 
-function removePlayer() {
-  clearTimeout(revealTimer);
-  player?.destroy();
-  player = null;
-  $('screen').replaceChildren();
+// リストに入っている動画のIDを調べる。取れなければ null を渡す
+function fetchList(slot, done) {
+  closeProbe();
+  const el = newLayer(), born = clock(), mine = { el };
+  mine.player = new YT.Player(el.firstChild, {
+    playerVars: { ...BASE_VARS, autoplay: 0, mute: 1, listType: 'playlist', list: listId(slot.url) },
+  });
+  mine.timer = setInterval(() => {
+    const ids = [...(mine.player.getPlaylist?.() || [])];
+    if (!ids.length && clock() - born < PATIENCE) return;
+    closeProbe();
+    done(ids.length ? ids : null);
+  }, 250);
+  probe = mine;
 }
 
-function reveal() {
-  clearTimeout(revealTimer);
-  $('cover').classList.add('clear');
+function closeProbe() {
+  if (!probe) return;
+  clearInterval(probe.timer);
+  try { probe.player.destroy(); } catch {}
+  probe.el.remove();
+  probe = null;
 }
 
-function onState(e) {
-  if (e.target !== player || e.data !== YT.PlayerState.PLAYING) return;
-  errors = 0;
-  if (fresh) {
-    fresh = false;
-    player.setLoop(true);
-    player.setShuffle(config.shuffle);
-    const count = (player.getPlaylist() || []).length;
-    if (config.shuffle && count > 1) {
-      player.playVideoAt(Math.floor(Math.random() * count));
-      return;
-    }
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
   }
-  reveal();
 }
 
-function onError(e) {
-  if (e.target !== player) return;
-  const count = (player.getPlaylist() || []).length;
-  if (++errors > Math.max(count, 1)) {
-    const name = current.name;
-    stop();
-    $('msg').textContent = `「${name}」のリストを再生できませんでした。公開設定と、動画の埋め込みが許可されているかを確認してください。`;
+function nextId(queue) {
+  if (queue.pos >= queue.ids.length) {
+    const last = queue.ids[queue.ids.length - 1];
+    if (config.shuffle) shuffle(queue.ids);
+    if (queue.ids.length > 1 && queue.ids[0] === last) queue.ids.push(queue.ids.shift());
+    queue.pos = 0;
+  }
+  return queue.ids[queue.pos++];
+}
+
+// 空いている方のプレーヤーに、次の動画を音なしで読み込む
+function prepare(slot, queue) {
+  standby = decks.find(d => d !== active);
+  Object.assign(standby, { slot, queue });
+  loadNext(standby);
+}
+
+function loadNext(deck) {
+  Object.assign(deck, { vid: nextId(deck.queue), born: clock(), readyAt: 0, ended: false });
+  deck.player.mute();
+  deck.player.loadVideoById({ videoId: deck.vid, startSeconds: deck.slot.skip });
+}
+
+function onState(deck, state) {
+  if (state === YT.PlayerState.ENDED) {
+    if (deck === active) deck.ended = true;
+    else if (deck === standby) skip(deck);   // 飛ばす秒数より短い動画
+  }
+  if (state === YT.PlayerState.PLAYING && deck === standby && !deck.readyAt
+      && deck.player.getVideoData().video_id === deck.vid) {
+    deck.readyAt = clock() + (active ? SETTLE : 0);
+    errors = 0;
+  }
+}
+
+function onError(deck) {
+  if (deck === active) deck.ended = true;
+  else if (deck === standby) skip(deck);
+}
+
+// 再生できない動画は飛ばす。全部だめならリストの失敗として扱う
+function skip(deck) {
+  if (++errors > deck.queue.ids.length) { listFailed(deck.slot); return; }
+  deck.readyAt = 0;
+  deck.born = clock();
+  const vid = deck.vid;
+  setTimeout(() => { if (deck === standby && deck.vid === vid) loadNext(deck); }, 500);
+}
+
+function listFailed(slot) {
+  errors = 0;
+  if (active) {            // いまの映像を流し続け、次の時間帯でまた試す
+    active.slot = slot;
+    standby = null;
     return;
   }
-  setTimeout(() => { if (e.target === player) player.nextVideo(); }, 1000);  // 再生できない動画は飛ばす
+  stop();
+  $('msg').textContent = `「${slot.name}」のリストを再生できませんでした。公開設定と、動画の埋め込みが許可されているかを確認してください。`;
+}
+
+// 切り替えるべき時点までの残り秒数
+function remaining(deck) {
+  if (deck.ended) return 0;
+  const p = deck.player;
+  const total = p.getDuration?.() || 0;
+  if (!total || p.getVideoData?.().isLive) return Infinity;
+  return total - p.getCurrentTime() - (total > 90 ? OUTRO : 0);
+}
+
+// 再生中のはずなのに映像が進んでいなければ、その位置から読み込み直す
+function unstick(deck) {
+  const time = deck.player.getCurrentTime(), state = deck.player.getPlayerState();
+  if (time !== deck.seen || state === YT.PlayerState.PAUSED || deck.ended) {
+    deck.seen = time;
+    deck.seenAt = clock();
+  } else if (clock() - deck.seenAt > 10) {
+    deck.seenAt = clock();
+    deck.player.loadVideoById({ videoId: deck.vid, startSeconds: Math.floor(time) });
+  }
 }
 
 function tick() {
-  if (!playing) return;
+  if (!playing || fading || !decks.every(d => d.ready)) return;
+  if (active) unstick(active);
   const slot = slotNow();
-  if (slot !== current) loadSlot(slot);
+  if (slot !== target) {
+    target = slot;
+    errors = 0;
+    standby = null;
+    fetchList(slot, ids => {
+      if (!playing || target !== slot) return;
+      if (!ids) { listFailed(slot); return; }
+      if (config.shuffle) shuffle(ids);
+      prepare(slot, { ids, pos: 0 });
+    });
+    return;
+  }
+  if (probe) return;
+  if (!standby) {
+    if (active && remaining(active) <= LEAD) prepare(active.slot, active.queue);
+    return;
+  }
+  if (standby.readyAt) {
+    const due = !active || active.slot !== standby.slot || remaining(active) <= FADE + 0.5;
+    if (due && clock() >= standby.readyAt) swap();
+  } else if (clock() - standby.born > PATIENCE) {
+    if (active) skip(standby);
+    else swap();           // 自動再生が止められている。画面を見せて、タップで始められるようにする
+  }
 }
-setInterval(tick, 5000);
+setInterval(tick, 250);
+
+function swap() {
+  const old = active, now = standby;
+  active = now;
+  standby = null;
+  fading = true;
+  now.seenAt = clock();
+  $('screen').querySelectorAll('.layer').forEach(el => { el.style.zIndex = el === now.el ? 2 : 1; });
+  now.el.classList.add('show');
+  if (!config.mute) { now.player.setVolume(0); now.player.unMute(); }
+  const begin = clock();
+  const timer = setInterval(() => {
+    if (active !== now) { clearInterval(timer); return; }   // 途中で止められた
+    const t = Math.min((clock() - begin) / FADE, 1);
+    if (!config.mute) {
+      now.player.setVolume(Math.round(t * 100));
+      old?.player.setVolume(Math.round((1 - t) * 100));
+    }
+    if (t < 1) return;
+    clearInterval(timer);
+    if (old) {
+      old.player.pauseVideo();
+      old.el.style.transition = 'none';       // 新しい映像の下に隠れているので、すぐ消してよい
+      old.el.classList.remove('show');
+      old.el.offsetWidth;
+      old.el.style.transition = '';
+    }
+    fading = false;
+  }, 100);
+}
 
 async function keepAwake() {
   try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
@@ -199,8 +414,12 @@ function goFull() {
 
 function stop() {
   playing = false;
-  current = null;
-  removePlayer();
+  closeProbe();
+  decks.forEach(d => { try { d.player.destroy(); } catch {} });
+  decks = [];
+  active = standby = target = null;
+  fading = false;
+  $('screen').replaceChildren();
   wakeLock?.release().catch(() => {});
   if (document.fullscreenElement) document.exitFullscreen();
   $('stage').hidden = true;
@@ -219,8 +438,7 @@ $('setup').addEventListener('submit', e => {
   playing = true;
   goFull();
   keepAwake();
-
-  tick();
+  decks = [createDeck(), createDeck()];
 });
 
 $('toFull').addEventListener('click', goFull);
@@ -230,7 +448,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || !playing) return;
   keepAwake();
   tick();
-  player?.playVideo?.();
+  active?.player.playVideo?.();
+  standby?.player.playVideo?.();
 });
 </script>
 <script src="https://www.youtube.com/iframe_api" async></script>
