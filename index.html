@@ -280,7 +280,7 @@ function prepare(slot, queue) {
 }
 
 function loadNext(deck) {
-  Object.assign(deck, { vid: nextId(deck.queue), born: clock(), readyAt: 0, ended: false, adTime: 0, adTicks: 0 });
+  Object.assign(deck, { vid: nextId(deck.queue), born: clock(), readyAt: 0, ended: false, adTime: 0, adTicks: 0, seeks: 0 });
   deck.player.mute();
   deck.player.loadVideoById({ videoId: deck.vid, startSeconds: deck.slot.skip });
 }
@@ -292,7 +292,7 @@ function onState(deck, state) {
   }
   if (state === YT.PlayerState.PLAYING && deck === standby && !deck.readyAt
       && deck.player.getVideoData().video_id === deck.vid) {
-    deck.readyAt = clock() + (active ? SETTLE : 0);
+    deck.readyAt = clock() + (active ? SETTLE : 0.5);
     errors = 0;
   }
 }
@@ -320,6 +320,18 @@ function listFailed(slot) {
   }
   stop();
   $('msg').textContent = `「${slot.name}」のリストを再生できませんでした。公開設定と、動画の埋め込みが許可されているかを確認してください。`;
+}
+
+// Braveでは startSeconds が効かず0秒から始まることがあるので、始まったあとに飛ばし直す
+function skipIntro(deck) {
+  const p = deck.player, from = deck.slot.skip;
+  if (deck.seeks >= 5 || p.getPlayerState() !== YT.PlayerState.PLAYING) return;
+  if (p.getCurrentTime() >= from - 1 || p.getDuration() <= from) return;
+  if (deck.seekAt && clock() - deck.seekAt < 1) return;
+  deck.seeks++;
+  deck.seekAt = clock();
+  p.seekTo(from, true);
+  if (deck === standby) deck.readyAt = clock() + (active ? SETTLE : 1);
 }
 
 // 動画の前に広告が流れている間は「未開始」のまま時間だけが進む
@@ -354,7 +366,7 @@ function unstick(deck) {
 
 function tick() {
   if (!playing || fading || !decks.every(d => d.ready)) return;
-  if (active) unstick(active);
+  if (active) { unstick(active); skipIntro(active); }
   const slot = slotNow();
   if (slot !== target) {
     target = slot;
@@ -373,6 +385,7 @@ function tick() {
     if (active && remaining(active) <= LEAD) prepare(active.slot, active.queue);
     return;
   }
+  skipIntro(standby);
   // 広告は隠さずに見せる（スキップも押せるように）
   if (!standby.readyAt && showsAd(standby)) standby.readyAt = clock();
   if (standby.readyAt) {
