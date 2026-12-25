@@ -487,7 +487,7 @@ function showBar() {
   clearTimeout(barTimer);
   $('bar').hidden = !!document.fullscreenElement;
   $('toFull').hidden = asApp;
-  if (asApp) barTimer = setTimeout(() => { $('bar').hidden = true; }, 6000);
+  if (asApp) barTimer = setTimeout(() => { $('bar').hidden = true; document.activeElement?.blur(); }, 6000);
 }
 window.addEventListener('blur', () => { if (asApp && playing) showBar(); });   // 映像に触ると blur になる
 showBar();
