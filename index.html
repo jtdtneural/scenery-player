@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="theme-color" content="#101418">
+<title>風景プレイヤー</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: #101418; color: #e8ecef; font: 16px/1.6 system-ui, sans-serif; }
+  #setup { max-width: 640px; margin: 0 auto; padding: 32px 20px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  p { margin: 0 0 24px; color: #a4afb8; }
+  .slot { display: grid; grid-template-columns: 2.5em 8em 1fr; gap: 12px; align-items: center; margin-bottom: 16px; }
+  .slot b { font-size: 18px; }
+  input[type=time], input[type=text] { width: 100%; height: 48px; padding: 0 12px; font: inherit; color: inherit;
+    background: #1b2229; border: 1px solid #3a4650; border-radius: 8px; color-scheme: dark; }
+  .opt { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+  .opt input { width: 20px; height: 20px; }
+  button { font: inherit; cursor: pointer; border: 0; border-radius: 8px; }
+  #start { width: 100%; height: 56px; margin-top: 16px; font-size: 18px; font-weight: 600; background: #8fd0b0; color: #0d1a14; }
+  #msg { min-height: 1.6em; margin: 12px 0 0; color: #ffb4a2; }
+  :focus-visible { outline: 3px solid #8fd0b0; outline-offset: 2px; }
+  #stage { position: fixed; inset: 0; background: #000; }
+  #stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #cover { position: absolute; inset: 0; background: #000; opacity: 1; transition: opacity 1.5s; pointer-events: none; }
+  #cover.clear { opacity: 0; }
+  #bar { position: absolute; top: 12px; left: 12px; display: flex; gap: 8px; }
+  #bar button { height: 44px; padding: 0 16px; background: #101418cc; color: #fff; }
+  @media (max-width: 520px) { .slot { grid-template-columns: 2.5em 1fr; } .slot input[type=text] { grid-column: 1 / -1; } }
+</style>
+</head>
+<body>
+<form id="setup" novalidate>
+  <h1>風景プレイヤー</h1>
+  <p>時間帯ごとに、始まる時刻と再生リストのURLを入れてください。リストは「公開」か「限定公開」にします。</p>
+  <div id="slots"></div>
+  <label class="opt"><input type="checkbox" id="shuffle"> シャッフル再生</label>
+  <label class="opt"><input type="checkbox" id="mute"> 音を消す</label>
+  <button id="start" type="submit">全画面で再生</button>
+  <div id="msg" role="alert"></div>
+</form>
+
+<div id="stage" hidden>
+  <div id="screen"></div>
+  <div id="cover"></div>
+  <div id="bar">
+    <button type="button" id="toFull">全画面</button>
+    <button type="button" id="toSetup">設定</button>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'scenery-player';
+const DEFAULTS = {
+  shuffle: true, mute: false,
+  slots: [
+    { name: '昼', from: '06:00', url: '' },
+    { name: '夕方', from: '16:00', url: '' },
+    { name: '夜', from: '18:30', url: '' },
+  ],
+};
+
+let config = DEFAULTS;
+try { config = JSON.parse(localStorage.getItem(KEY)) || DEFAULTS; } catch {}
+
+let player = null, playing = false;
+let current = null;      // いま流している時間帯
+let fresh = false;       // リストの1本目がまだ始まっていないか
+let errors = 0, revealTimer = 0, wakeLock = null;
+
+// ---- 設定画面 ----
+config.slots.forEach((s, i) => {
+  const row = document.createElement('div');
+  row.className = 'slot';
+  row.innerHTML = `<b>${DEFAULTS.slots[i].name}</b>
+    <input type="time" id="from${i}" aria-label="${DEFAULTS.slots[i].name}の開始時刻">
+    <input type="text" id="url${i}" inputmode="url" autocomplete="off" placeholder="再生リストのURL" aria-label="${DEFAULTS.slots[i].name}の再生リスト">`;
+  $('slots').append(row);
+  $('from' + i).value = s.from;
+  $('url' + i).value = s.url;
+});
+$('shuffle').checked = config.shuffle;
+$('mute').checked = config.mute;
+
+function listId(text) {
+  const m = text.match(/[?&]list=([\w-]+)/);
+  if (m) return m[1];
+  return /^[\w-]{12,}$/.test(text) ? text : null;
+}
+
+function readForm() {
+  const slots = DEFAULTS.slots.map((d, i) => ({
+    name: d.name, from: $('from' + i).value || d.from, url: $('url' + i).value.trim(),
+  }));
+  for (const s of slots) {
+    if (s.url && !listId(s.url)) throw Error(`「${s.name}」のURLに再生リストが見つかりません。「list=」を含むURLを入れてください。`);
+  }
+  if (!slots.some(s => s.url)) throw Error('再生リストを1つ以上入れてください。');
+  if (new Set(slots.map(s => s.from)).size < slots.length) throw Error('開始時刻が重なっています。');
+  return { slots, shuffle: $('shuffle').checked, mute: $('mute').checked };
+}
+
+// 今の時刻に当たる時間帯。リストが空の時間帯は、直前の時間帯が続く
+function slotNow() {
+  const d = new Date();
+  const now = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  const filled = config.slots.filter(s => s.url).sort((a, b) => a.from.localeCompare(b.from));
+  return filled.filter(s => s.from <= now).pop() || filled[filled.length - 1];
+}
+
+// ---- 再生 ----
+function loadSlot(slot) {
+  current = slot;
+  $('cover').classList.remove('clear');
+  clearTimeout(revealTimer);
+  setTimeout(() => { if (playing && current === slot) createPlayer(slot); }, player ? 1500 : 0);
+}
+
+// loadPlaylist() でリストを差し替えると、1つ前に指定したリストが流れることがある。
+// そのため、時間帯が変わるたびにプレーヤーごと作り直す
+function createPlayer(slot) {
+  removePlayer();
+  fresh = true;
+  errors = 0;
+  $('screen').append(document.createElement('div'));
+  player = new YT.Player($('screen').firstChild, {
+    width: '100%', height: '100%',
+    playerVars: {
+      listType: 'playlist', list: listId(slot.url),
+      autoplay: 1, mute: config.mute ? 1 : 0, playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3,
+    },
+    events: {
+      onReady: e => { if (!config.mute) e.target.unMute(); e.target.playVideo(); },
+      onStateChange: onState,
+      onError,
+    },
+  });
+  revealTimer = setTimeout(reveal, 12000);   // 再生が始まらなくても、YouTube側の表示は見せる
+}
+
+function removePlayer() {
+  clearTimeout(revealTimer);
+  player?.destroy();
+  player = null;
+  $('screen').replaceChildren();
+}
+
+function reveal() {
+  clearTimeout(revealTimer);
+  $('cover').classList.add('clear');
+}
+
+function onState(e) {
+  if (e.target !== player || e.data !== YT.PlayerState.PLAYING) return;
+  errors = 0;
+  if (fresh) {
+    fresh = false;
+    player.setLoop(true);
+    player.setShuffle(config.shuffle);
+    const count = (player.getPlaylist() || []).length;
+    if (config.shuffle && count > 1) {
+      player.playVideoAt(Math.floor(Math.random() * count));
+      return;
+    }
+  }
+  reveal();
+}
+
+function onError(e) {
+  if (e.target !== player) return;
+  const count = (player.getPlaylist() || []).length;
+  if (++errors > Math.max(count, 1)) {
+    const name = current.name;
+    stop();
+    $('msg').textContent = `「${name}」のリストを再生できませんでした。公開設定と、動画の埋め込みが許可されているかを確認してください。`;
+    return;
+  }
+  setTimeout(() => { if (e.target === player) player.nextVideo(); }, 1000);  // 再生できない動画は飛ばす
+}
+
+function tick() {
+  if (!playing) return;
+  const slot = slotNow();
+  if (slot !== current) loadSlot(slot);
+}
+setInterval(tick, 5000);
+
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+}
+
+function goFull() {
+  document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+}
+
+function stop() {
+  playing = false;
+  current = null;
+  removePlayer();
+  wakeLock?.release().catch(() => {});
+  if (document.fullscreenElement) document.exitFullscreen();
+  $('stage').hidden = true;
+  $('setup').hidden = false;
+}
+
+$('setup').addEventListener('submit', e => {
+  e.preventDefault();
+  $('msg').textContent = '';
+  try { config = readForm(); } catch (err) { $('msg').textContent = err.message; return; }
+  try { localStorage.setItem(KEY, JSON.stringify(config)); } catch {}
+  if (!window.YT?.Player) { $('msg').textContent = 'YouTubeを読み込めていません。通信を確認して、もう一度押してください。'; return; }
+
+  $('setup').hidden = true;
+  $('stage').hidden = false;
+  playing = true;
+  goFull();
+  keepAwake();
+
+  tick();
+});
+
+$('toFull').addEventListener('click', goFull);
+$('toSetup').addEventListener('click', stop);
+document.addEventListener('fullscreenchange', () => { $('bar').hidden = !!document.fullscreenElement; });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !playing) return;
+  keepAwake();
+  tick();
+  player?.playVideo?.();
+});
+</script>
+<script src="https://www.youtube.com/iframe_api" async></script>
+</body>
+</html>
