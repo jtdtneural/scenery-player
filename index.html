@@ -280,7 +280,7 @@ function prepare(slot, queue) {
 }
 
 function loadNext(deck) {
-  Object.assign(deck, { vid: nextId(deck.queue), born: clock(), readyAt: 0, ended: false });
+  Object.assign(deck, { vid: nextId(deck.queue), born: clock(), readyAt: 0, ended: false, adTime: 0, adTicks: 0 });
   deck.player.mute();
   deck.player.loadVideoById({ videoId: deck.vid, startSeconds: deck.slot.skip });
 }
@@ -322,12 +322,21 @@ function listFailed(slot) {
   $('msg').textContent = `「${slot.name}」のリストを再生できませんでした。公開設定と、動画の埋め込みが許可されているかを確認してください。`;
 }
 
+// 動画の前に広告が流れている間は「未開始」のまま時間だけが進む
+function showsAd(deck) {
+  if (deck.player.getPlayerState() !== YT.PlayerState.UNSTARTED) return false;
+  const time = deck.player.getCurrentTime() || 0;
+  if (time > deck.adTime && deck.adTime > 0) deck.adTicks++;
+  deck.adTime = time;
+  return deck.adTicks >= 4;
+}
+
 // 切り替えるべき時点までの残り秒数
 function remaining(deck) {
   if (deck.ended) return 0;
   const p = deck.player;
   const total = p.getDuration?.() || 0;
-  if (!total || p.getVideoData?.().isLive) return Infinity;
+  if (!total || p.getPlayerState() === YT.PlayerState.UNSTARTED || p.getVideoData?.().isLive) return Infinity;
   return total - p.getCurrentTime() - (total > 90 ? OUTRO : 0);
 }
 
@@ -364,6 +373,8 @@ function tick() {
     if (active && remaining(active) <= LEAD) prepare(active.slot, active.queue);
     return;
   }
+  // 広告は隠さずに見せる（スキップも押せるように）
+  if (!standby.readyAt && showsAd(standby)) standby.readyAt = clock();
   if (standby.readyAt) {
     const due = !active || active.slot !== standby.slot || remaining(active) <= FADE + 0.5;
     if (due && clock() >= standby.readyAt) swap();
