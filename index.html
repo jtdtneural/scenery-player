@@ -124,11 +124,11 @@ function startOf(slot, city, date) {
   return (minutes(sunTimes(date, CITIES[city])[slot.base]) + slot.offset + 1440) % 1440;
 }
 
-const LEAD = 16;      // 終わりの何秒前から次の動画を裏で用意するか
+const LEAD = 30;      // 終わりの何秒前から次の動画を裏で用意するか
 const SETTLE = 5;     // 再生直後に出るYouTubeの題名表示が消えるまで待つ秒数
 const FADE = 2.5;     // 重ねて入れ替える秒数（CSSの .layer と合わせる）
 const OUTRO = 21;     // 最後の約20秒に出る「おすすめ動画」の枠を避けて、早めに切り替える秒数
-const PATIENCE = 25;  // 再生が始まるのを待つ上限の秒数
+const PATIENCE = 45;  // 再生が始まるのを待つ上限の秒数
 
 let playing = false, wakeLock = null;
 let target = null;                  // いま流すべき時間帯
@@ -280,7 +280,7 @@ function prepare(slot, queue) {
 }
 
 function loadNext(deck) {
-  Object.assign(deck, { vid: nextId(deck.queue), born: clock(), readyAt: 0, ended: false, adTime: 0, adTicks: 0, seeks: 0 });
+  Object.assign(deck, { vid: nextId(deck.queue), born: clock(), readyAt: 0, ended: false, adTime: 0, adTicks: 0, seeks: 0, fails: 0 });
   deck.player.mute();
   deck.player.loadVideoById({ videoId: deck.vid, startSeconds: deck.slot.skip });
 }
@@ -298,8 +298,19 @@ function onState(deck, state) {
 }
 
 function onError(deck) {
-  if (deck === active) deck.ended = true;
+  if (deck === active) resume(deck);
   else if (deck === standby) skip(deck);
+}
+
+// 途中で読み込みに失敗したら同じ位置から続ける。続けて失敗するなら次の動画へ
+function resume(deck) {
+  const time = Math.floor(deck.player.getCurrentTime() || 0);
+  deck.fails = clock() - (deck.failedAt ?? -999) < 120 ? deck.fails + 1 : 1;
+  deck.failedAt = clock();
+  if (deck.fails > 3) { deck.ended = true; return; }
+  setTimeout(() => {
+    if (deck === active) deck.player.loadVideoById({ videoId: deck.vid, startSeconds: Math.max(time, deck.slot.skip) });
+  }, 1000);
 }
 
 // 再生できない動画は飛ばす。全部だめならリストの失敗として扱う
