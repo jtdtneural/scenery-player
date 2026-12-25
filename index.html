@@ -6,7 +6,11 @@
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="theme-color" content="#101418">
 <title>風景プレイヤー</title>
-<link rel="manifest" href="manifest.json">
+<script>
+  // ?p=fire で開くと焚き火版。設定は風景版と別に保存する
+  const FIRE = new URLSearchParams(location.search).get('p') === 'fire';
+  document.write(`<link rel="manifest" href="${FIRE ? 'fire.json' : 'manifest.json'}">`);
+</script>
 <link rel="icon" href="icon-192.png">
 <style>
   * { box-sizing: border-box; }
@@ -34,7 +38,7 @@
   #stage { position: fixed; inset: 0; background: #000; }
   #screen { position: absolute; inset: 0; isolation: isolate; }
   .layer { position: absolute; inset: 0; background: #000; opacity: 0; transition: opacity 2.5s linear; }
-  .layer.show { opacity: 1; }
+  .layer.show { opacity: .999; }  /* 1 にすると、入れ替わった直後にAndroidで映像が詰まる */
   .layer iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
   #bar { position: absolute; top: 12px; left: 12px; display: flex; gap: 8px; }
   #bar button { height: 44px; padding: 0 16px; background: #101418cc; color: #fff; }
@@ -63,7 +67,8 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const KEY = 'scenery-player';
+const KEY = FIRE ? 'fire-player' : 'scenery-player';
+if (FIRE) document.title = document.querySelector('h1').textContent = '焚き火プレイヤー';
 // 日の出・日没の計算に使う場所（緯度・経度）
 const CITIES = {
   札幌: [43.06, 141.35], 仙台: [38.27, 140.87], 東京: [35.68, 139.77], 名古屋: [35.18, 136.91],
@@ -78,6 +83,8 @@ const DEFAULTS = {
     { name: '夜', base: 'set', offset: 80, from: '18:30', skip: 39, url: '' },
   ],
 };
+
+if (FIRE) DEFAULTS.slots.forEach(s => { s.skip = 0; });
 
 let config = DEFAULTS;
 try {
