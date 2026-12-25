@@ -74,7 +74,7 @@ const DEFAULTS = {
   city: '東京', shuffle: true, mute: false,
   slots: [
     { name: '昼', base: 'rise', offset: 0, from: '06:00', skip: 25, url: '' },
-    { name: '夕方', base: 'set', offset: 0, from: '16:00', skip: 48, url: '' },
+    { name: '夕方', base: 'set', offset: 0, from: '16:00', skip: 55, url: '' },
     { name: '夜', base: 'set', offset: 80, from: '18:30', skip: 39, url: '' },
   ],
 };
@@ -126,8 +126,8 @@ function startOf(slot, city, date) {
   return (minutes(sunTimes(date, CITIES[city])[slot.base]) + slot.offset + 1440) % 1440;
 }
 
-const LEAD = 30;      // 終わりの何秒前から次の動画を裏で用意するか
-const SETTLE = 5;     // 再生直後に出るYouTubeの題名表示が消えるまで待つ秒数
+const LEAD = 40;      // 終わりの何秒前から次の動画を裏で用意するか
+const SETTLE = 14;    // 再生直後に出るYouTubeの題名表示が消えるまで待つ秒数
 const FADE = 2.5;     // 重ねて入れ替える秒数（CSSの .layer と合わせる）
 const OUTRO = 21;     // 最後の約20秒に出る「おすすめ動画」の枠を避けて、早めに切り替える秒数
 const PATIENCE = 45;  // 再生が始まるのを待つ上限の秒数
