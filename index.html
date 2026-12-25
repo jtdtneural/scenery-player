@@ -143,6 +143,7 @@ const SETTLE = 14;    // 再生直後に出るYouTubeの題名表示が消える
 const FADE = 2.5;     // 重ねて入れ替える秒数（CSSの .layer と合わせる）
 const OUTRO = 21;     // 最後の約20秒に出る「おすすめ動画」の枠を避けて、早めに切り替える秒数
 const PATIENCE = 45;  // 再生が始まるのを待つ上限の秒数
+const RECHECK = 1800; // 再生リストに動画が足されていないか見直す間隔の秒数
 
 let playing = false, wakeLock = null;
 let target = null;                  // いま流すべき時間帯
@@ -292,10 +293,26 @@ function nextId(queue) {
 }
 
 // 空いている方のプレーヤーに、次の動画を音なしで読み込む
-function prepare(slot, queue) {
+// early: いまの動画の終わりを待たず、準備ができたら切り替える
+function prepare(slot, queue, early = false) {
   standby = decks.find(d => d !== active);
-  Object.assign(standby, { slot, queue });
+  Object.assign(standby, { slot, queue, early });
   loadNext(standby);
+}
+
+// リストを読み直して、足された動画があれば次に流す。消された動画は外す
+function recheck() {
+  const { slot, queue } = active;
+  queue.checkedAt = clock();
+  fetchList(slot, ids => {
+    if (!playing || !ids || target !== slot || active?.queue !== queue) return;
+    const fresh = ids.filter(id => !queue.ids.includes(id));
+    const played = queue.ids.slice(0, queue.pos).filter(id => ids.includes(id));
+    const rest = queue.ids.slice(queue.pos).filter(id => ids.includes(id));
+    queue.ids = [...played, ...fresh, ...rest];
+    queue.pos = played.length;
+    if (fresh.length) prepare(slot, queue, true);
+  });
 }
 
 function loadNext(deck) {
@@ -334,6 +351,7 @@ function resume(deck) {
 
 // 再生できない動画は飛ばす。全部だめならリストの失敗として扱う
 function skip(deck) {
+  if (deck.early) { standby = null; deck.player.pauseVideo(); return; }   // 足された動画が再生できなければ、いまの映像を続ける
   if (++errors > deck.queue.ids.length) { listFailed(deck.slot); return; }
   deck.readyAt = 0;
   deck.born = clock();
@@ -406,20 +424,22 @@ function tick() {
       if (!playing || target !== slot) return;
       if (!ids) { listFailed(slot); return; }
       if (config.shuffle) shuffle(ids);
-      prepare(slot, { ids, pos: 0 });
+      prepare(slot, { ids, pos: 0, checkedAt: clock() });
     });
     return;
   }
   if (probe) return;
   if (!standby) {
-    if (active && remaining(active) <= LEAD) prepare(active.slot, active.queue);
+    if (!active) return;
+    if (remaining(active) <= LEAD) prepare(active.slot, active.queue);
+    else if (clock() - active.queue.checkedAt > RECHECK && remaining(active) > LEAD + PATIENCE) recheck();
     return;
   }
   skipIntro(standby);
   // 広告は隠さずに見せる（スキップも押せるように）
   if (!standby.readyAt && showsAd(standby)) standby.readyAt = clock();
   if (standby.readyAt) {
-    const due = !active || active.slot !== standby.slot || remaining(active) <= FADE + 0.5;
+    const due = !active || standby.early || active.slot !== standby.slot || remaining(active) <= FADE + 0.5;
     if (due && clock() >= standby.readyAt) swap();
   } else if (clock() - standby.born > PATIENCE) {
     if (active) skip(standby);
