@@ -6,6 +6,8 @@
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="theme-color" content="#101418">
 <title>風景プレイヤー</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
 <style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -444,6 +446,7 @@ async function keepAwake() {
 }
 
 function goFull() {
+  if (matchMedia('(display-mode: fullscreen)').matches) return;
   document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
 }
 
@@ -471,14 +474,27 @@ $('setup').addEventListener('submit', e => {
   $('setup').hidden = true;
   $('stage').hidden = false;
   playing = true;
+  showBar();
   goFull();
   keepAwake();
   decks = [createDeck(), createDeck()];
 });
 
+// ホーム画面から開いたときは最初から全画面なので、ボタンは画面を触ったときだけ出す
+const asApp = matchMedia('(display-mode: fullscreen)').matches;
+let barTimer = 0;
+function showBar() {
+  clearTimeout(barTimer);
+  $('bar').hidden = !!document.fullscreenElement;
+  $('toFull').hidden = asApp;
+  if (asApp) barTimer = setTimeout(() => { $('bar').hidden = true; }, 6000);
+}
+window.addEventListener('blur', () => { if (asApp && playing) showBar(); });   // 映像に触ると blur になる
+showBar();
+
 $('toFull').addEventListener('click', goFull);
 $('toSetup').addEventListener('click', stop);
-document.addEventListener('fullscreenchange', () => { $('bar').hidden = !!document.fullscreenElement; });
+document.addEventListener('fullscreenchange', () => { showBar(); });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || !playing) return;
   keepAwake();
