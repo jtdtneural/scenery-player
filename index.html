@@ -42,6 +42,7 @@
   .layer iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
   #bar { position: absolute; top: 12px; left: 12px; display: flex; gap: 8px; }
   #bar button { height: 44px; padding: 0 16px; background: #101418cc; color: #fff; }
+  #wait { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; }
   @media (max-width: 520px) { .slot { grid-template-columns: 3em 1fr 1fr; } .slot output { grid-column: 2 / -1; } }
 </style>
 </head>
@@ -60,6 +61,7 @@
 
 <div id="stage" hidden>
   <div id="screen"></div>
+  <p id="wait" role="status" hidden>焚き火を準備しています…</p>
   <div id="bar">
     <button type="button" id="toFull">全画面</button>
     <button type="button" id="toSetup">設定</button>
@@ -153,6 +155,8 @@ let decks = [];                     // 交互に使う2つのプレーヤー
 let active = null, standby = null;  // 見えている方と、裏で次を用意している方
 let probe = null;                   // リストの中身を調べるための一時的なプレーヤー
 let fading = false, errors = 0;
+let unattended = false;             // 開いただけで自動で始めた再生か（人がボタンを押していない）
+let quiet = false;                  // 音つきの自動再生を止められたので、触られるまで無音で流しているか
 
 // ---- 設定画面 ----
 const option = (value, text) => `<option value="${value}">${text}</option>`;
@@ -386,6 +390,11 @@ function listFailed(slot) {
     standby = null;
     return;
   }
+  if (unattended) {        // 朝いちで通信がまだのときなど。設定画面に戻さず、つながるまで試し直す
+    closeProbe();
+    setTimeout(() => { if (playing && unattended && !active) target = null; }, 10000);
+    return;
+  }
   stop();
   $('msg').textContent = `「${slot.name}」のリストを再生できませんでした。公開設定と、動画の埋め込みが許可されているかを確認してください。`;
 }
@@ -436,7 +445,7 @@ function unstick(deck) {
 
 function tick() {
   if (!playing || fading || !decks.every(d => d.ready)) return;
-  if (active) { unstick(active); skipIntro(active); if (clock() - savedAt > 30) remember(active); }
+  if (active) { keepSound(active); unstick(active); skipIntro(active); if (clock() - savedAt > 30) remember(active); }
   const slot = slotNow();
   if (slot !== target) {
     target = slot;
@@ -470,7 +479,24 @@ function tick() {
 }
 setInterval(tick, 250);
 
+// 誰も触っていないページでは、音を出した瞬間にブラウザが映像ごと止めることがある。
+// そのときは無音で流し、画面に触られたら音を戻す
+function keepSound(deck) {
+  if (config.mute || !navigator.userActivation) return;
+  const touched = navigator.userActivation.hasBeenActive;
+  if (quiet && touched) {
+    quiet = false;
+    deck.player.setVolume(100);
+    deck.player.unMute();
+  } else if (!quiet && !touched && unattended && deck.player.getPlayerState() === YT.PlayerState.PAUSED) {
+    quiet = true;
+    deck.player.mute();
+    deck.player.playVideo();
+  }
+}
+
 function swap() {
+  $('wait').hidden = true;
   const old = active, now = standby;
   if (old) remember(old);
   active = now;
@@ -479,12 +505,13 @@ function swap() {
   now.seenAt = now.since = clock();
   $('screen').querySelectorAll('.layer').forEach(el => { el.style.zIndex = el === now.el ? 2 : 1; });
   now.el.classList.add('show');
-  if (!config.mute) { now.player.setVolume(0); now.player.unMute(); }
+  const sound = !config.mute && !quiet;
+  if (sound) { now.player.setVolume(0); now.player.unMute(); }
   const begin = clock();
   const timer = setInterval(() => {
     if (active !== now) { clearInterval(timer); return; }   // 途中で止められた
     const t = Math.min((clock() - begin) / FADE, 1);
-    if (!config.mute) {
+    if (sound && !quiet) {
       now.player.setVolume(Math.round(t * 100));
       old?.player.setVolume(Math.round((1 - t) * 100));
     }
@@ -511,13 +538,14 @@ function goFull() {
 }
 
 function stop() {
-  playing = false;
+  playing = unattended = quiet = false;
   closeProbe();
   decks.forEach(d => { try { d.player.destroy(); } catch {} });
   decks = [];
   active = standby = target = null;
   fading = false;
   $('screen').replaceChildren();
+  $('wait').hidden = true;
   wakeLock?.release().catch(() => {});
   if (document.fullscreenElement) document.exitFullscreen();
   $('stage').hidden = true;
@@ -531,15 +559,37 @@ $('setup').addEventListener('submit', e => {
   try { localStorage.setItem(KEY, JSON.stringify(config)); } catch {}
   if (!window.YT?.Player) { $('msg').textContent = 'YouTubeを読み込めていません。通信を確認して、もう一度押してください。'; return; }
 
+  showBar();
+  goFull();
+  begin();
+});
+
+function begin() {
   $('setup').hidden = true;
   $('stage').hidden = false;
   playing = true;
   views = {};
-  showBar();
-  goFull();
   keepAwake();
   decks = [createDeck(), createDeck()];
-});
+}
+
+// 焚き火版は、リストが登録済みなら開くだけで始める。
+// 画面が消えている間にタブレットがページを終了しても、次に画面がついたとき自動で再開する
+function autoStart() {
+  unattended = true;
+  $('setup').hidden = true;
+  $('stage').hidden = false;
+  $('wait').hidden = false;
+  let tries = 0;
+  const timer = setInterval(() => {
+    if (!unattended) { clearInterval(timer); return; }   // 「設定」が押された
+    if (window.YT?.Player) { clearInterval(timer); begin(); return; }
+    if (++tries % 40) return;                            // 通信がまだなら10秒ごとに読み込み直す
+    const script = document.createElement('script');
+    script.src = 'https://www.youtube.com/iframe_api?retry=' + tries;
+    document.head.append(script);
+  }, 250);
+}
 
 // ホーム画面から開いたときは最初から全画面なので、ボタンは画面を触ったときだけ出す
 const asApp = matchMedia('(display-mode: fullscreen)').matches;
@@ -555,6 +605,7 @@ showBar();
 
 $('toFull').addEventListener('click', goFull);
 $('toSetup').addEventListener('click', stop);
+if (FIRE && config.slots.some(s => listId(s.url))) autoStart();
 document.addEventListener('fullscreenchange', () => { showBar(); });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || !playing) return;
